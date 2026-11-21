@@ -617,3 +617,69 @@ describe("lineWidth", () => {
     expect(lineWidth("代码")).toBe(4);
   });
 });
+
+describe("buildDiffRows property", () => {
+  it("draws every line of a hunk exactly once, whatever the word diff does", () => {
+    // A fixed seed keeps this deterministic; the shapes it walks are the ones
+    // that broke the row model before: a change block ending in an empty line,
+    // a line the word diff splits in two, lines that repeat word for word.
+    let seed = 11;
+    const next = () => {
+      seed = (seed + 0x6d2b79f5) | 0;
+      let t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+    const pick = (items: readonly string[]): string => items[Math.floor(next() * items.length)]!;
+    const texts = ["a", "b", "const x = 1;", "  indent", "", "foo(a, b)", "你好", "a\tb"];
+    for (let caseNo = 0; caseNo < 300; caseNo++) {
+      const lines: FileDiff["hunks"][number]["lines"] = [];
+      let oldNo = 1;
+      let newNo = 1;
+      for (let i = Math.floor(next() * 3); i > 0; i--) lines.push({ kind: "context", oldNo: oldNo++, newNo: newNo++, text: pick(texts) });
+      const dels = Math.floor(next() * 4);
+      const adds = Math.floor(next() * 4);
+      for (let i = 0; i < dels; i++) lines.push({ kind: "del", oldNo: oldNo++, newNo: 0, text: pick(texts) });
+      for (let i = 0; i < adds; i++) lines.push({ kind: "add", oldNo: 0, newNo: newNo++, text: pick(texts) });
+      for (let i = Math.floor(next() * 3); i > 0; i--) lines.push({ kind: "context", oldNo: oldNo++, newNo: newNo++, text: pick(texts) });
+      const side = (kind: "add" | "del") => {
+        const kept = lines.filter((line) => line.kind !== kind).map((line) => line.text);
+        return kept.length === 0 ? "" : `${kept.join("\n")}\n`;
+      };
+      const oldText = side("add");
+      const newText = side("del");
+      const diff: FileDiff = {
+        path: "f.txt",
+        oldPath: "f.txt",
+        status: "modified",
+        binary: false,
+        additions: adds,
+        deletions: dels,
+        hunks: [{ header: "", oldStart: 1, oldLines: oldNo - 1, newStart: 1, newLines: newNo - 1, lines }],
+        oldText,
+        newText,
+        oldLabel: "HEAD",
+        newLabel: "Working Tree",
+        truncated: false,
+        patch: "",
+        hasChanges: true,
+        wholeFile: true,
+      };
+      for (const mode of ["words", "chars", "lines", "none"] as const) {
+        const rows = buildDiffRows(diff, mode);
+        const left: string[] = [];
+        const right: string[] = [];
+        for (const row of rows) {
+          if (row.left) left.push(row.left.text);
+          if (row.right) right.push(row.right.text);
+          for (const side of [row.left, row.right]) {
+            if (!side?.segments) continue;
+            expect(side.segments.map((segment) => segment.text).join("")).toBe(side.text);
+          }
+        }
+        expect(left).toEqual(lines.filter((line) => line.kind !== "add").map((line) => line.text));
+        expect(right).toEqual(lines.filter((line) => line.kind !== "del").map((line) => line.text));
+      }
+    }
+  });
+});
