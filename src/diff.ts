@@ -351,34 +351,43 @@ interface BlockLine {
 }
 
 /** Line offsets of a block of joined diff lines; the newline is not part of
- *  the line. */
-function splitLineOffsets(text: string): BlockLine[] {
+ *  the line. The lines are counted, not the text split: joining an empty last
+ *  line leaves a trailing newline, which reading the text back as lines would
+ *  drop — and with it that line's row in the viewer. */
+function joinedLineOffsets(lines: readonly DiffLine[]): BlockLine[] {
   const out: BlockLine[] = [];
-  if (text === "") return out;
   let pos = 0;
-  for (;;) {
-    const newline = text.indexOf("\n", pos);
-    if (newline === -1) {
-      out.push({ start: pos, end: text.length });
-      return out;
-    }
-    out.push({ start: pos, end: newline });
-    pos = newline + 1;
-    if (pos === text.length) return out;
-  }
-}
-
-/** The line indices a word-diff block covers. Block offsets sit on line
- *  boundaries, so a line is in the block when its start lies before the
- *  block's end and its text reaches the block's start. */
-function linesInBlock(lines: readonly BlockLine[], start: number, end: number): number[] {
-  const out: number[] = [];
-  for (let i = 0; i < lines.length; i++) {
-    const line = lines[i]!;
-    if (line.start >= end) break;
-    if (line.end > start || (line.start === line.end && line.start >= start)) out.push(i);
+  for (const line of lines) {
+    out.push({ start: pos, end: pos + line.text.length });
+    pos += line.text.length + 1;
   }
   return out;
+}
+
+/** The lines of one side a word-diff block owns, taking each line once from
+ *  a running cursor. The word diff can break its blocks inside a line, so
+ *  claiming lines by overlap showed that line twice — the block its start
+ *  falls in owns it. The block that reaches the end of the text also holds
+ *  the empty last line, which starts exactly at that end. */
+function takeLines(
+  lines: readonly BlockLine[],
+  from: number,
+  end: number,
+  length: number,
+): { indices: number[]; next: number } {
+  const indices: number[] = [];
+  let index = from;
+  while (index < lines.length) {
+    const line = lines[index]!;
+    const last = index === lines.length - 1;
+    if (line.start < end || (last && line.start === end && line.start === line.end && end === length)) {
+      indices.push(index);
+      index++;
+      continue;
+    }
+    break;
+  }
+  return { indices, next: index };
 }
 
 /** Cuts the changed character ranges of one side into the segments of one
@@ -460,12 +469,30 @@ function alignChangedLines(
   }
   const oldText = dels.map((line) => line.text).join("\n");
   const newText = adds.map((line) => line.text).join("\n");
-  const oldLines = splitLineOffsets(oldText);
-  const newLines = splitLineOffsets(newText);
+  // A single empty line on each side joins to the empty string, which the word
+  // diff reads as no text at all. One line on each side is one modification.
+  if (oldText === "" && newText === "") {
+    return [
+      {
+        kind: "change",
+        hunk,
+        left: { no: dels[0]!.oldNo, text: "", kind: "del" },
+        right: { no: adds[0]!.newNo, text: "", kind: "add" },
+      },
+    ];
+  }
+  const oldLines = joinedLineOffsets(dels);
+  const newLines = joinedLineOffsets(adds);
   const rows: AlignedRow[] = [];
+  let oldCursor = 0;
+  let newCursor = 0;
   for (const block of compareAndSplit(oldText, newText)) {
-    const oldRange = linesInBlock(oldLines, block.start1, block.end1);
-    const newRange = linesInBlock(newLines, block.start2, block.end2);
+    const oldTaken = takeLines(oldLines, oldCursor, block.end1, oldText.length);
+    oldCursor = oldTaken.next;
+    const newTaken = takeLines(newLines, newCursor, block.end2, newText.length);
+    newCursor = newTaken.next;
+    const oldRange = oldTaken.indices;
+    const newRange = newTaken.indices;
     const oldBlock = oldText.slice(block.start1, block.end1);
     const newBlock = newText.slice(block.start2, block.end2);
     const count = Math.max(oldRange.length, newRange.length);

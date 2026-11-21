@@ -212,6 +212,68 @@ describe("buildDiffRows alignment", () => {
     expect(changedText(row.left?.segments)).toBe("");
     expect(changedText(row.right?.segments)).toBe("  ");
   });
+
+  it("keeps an added empty last line, which ends the joined block text", () => {
+    // Joining "c" and "" leaves "c\n"; reading that back as lines drops the
+    // blank line, and with it the row for the file's new line 3.
+    const diff = fileWith(
+      [
+        { kind: "context", oldNo: 1, newNo: 1, text: "a" },
+        { kind: "del", oldNo: 2, newNo: 0, text: "b" },
+        { kind: "add", oldNo: 0, newNo: 2, text: "c" },
+        { kind: "add", oldNo: 0, newNo: 3, text: "" },
+      ],
+      "a\nb\n",
+      "a\nc\n\n",
+    );
+    const rows = buildDiffRows(diff);
+    expect(rows.map((row) => [row.kind, row.left?.text, row.right?.text])).toEqual([
+      ["context", "a", "a"],
+      ["change", "b", "c"],
+      ["add", undefined, ""],
+    ]);
+  });
+
+  it("shows a line once even when the word diff breaks inside it", () => {
+    // compareAndSplit can end a block in the middle of a line, so a line may
+    // touch two blocks; claiming it twice renders the same text twice.
+    const diff = fileWith(
+      [
+        { kind: "del", oldNo: 1, newNo: 0, text: "const x = 1;" },
+        { kind: "del", oldNo: 2, newNo: 0, text: "a\tb" },
+        { kind: "del", oldNo: 3, newNo: 0, text: "const x = 1;" },
+        { kind: "add", oldNo: 0, newNo: 1, text: "foo(a, b)" },
+        { kind: "add", oldNo: 0, newNo: 2, text: "" },
+      ],
+      "const x = 1;\na\tb\nconst x = 1;\n",
+      "foo(a, b)\n",
+    );
+    const rows = buildDiffRows(diff);
+    expect(rows.filter((row) => row.left).map((row) => row.left!.text)).toEqual([
+      "const x = 1;",
+      "a\tb",
+      "const x = 1;",
+    ]);
+    expect(rows.filter((row) => row.right).map((row) => row.right!.text)).toEqual(["foo(a, b)", ""]);
+  });
+
+  it("pairs a single empty line on each side as one change", () => {
+    // One empty line joins to the empty string on both sides, which the word
+    // diff reads as no text at all; the line count is all there is to pair by.
+    const diff = fileWith(
+      [
+        { kind: "del", oldNo: 1, newNo: 0, text: "" },
+        { kind: "add", oldNo: 0, newNo: 1, text: "" },
+      ],
+      "",
+      "",
+    );
+    const rows = buildDiffRows(diff);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.kind).toBe("change");
+    expect(rows[0]!.left?.text).toBe("");
+    expect(rows[0]!.right?.text).toBe("");
+  });
 });
 
 describe("Highlighting Differences", () => {
