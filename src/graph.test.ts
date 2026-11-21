@@ -48,4 +48,33 @@ describe("computeGraph", () => {
     expect(Math.max(...rows.map((row) => row.before.length))).toBeLessThanOrEqual(8);
     expect(graphWidth(rows)).toBeLessThanOrEqual(8 * 14 + 4);
   });
+
+  it("shares the lane whose commit is furthest down when every lane is live", () => {
+    // Eight branches run at once; the newcomer's second parent needs a lane.
+    // x1 is the line the reader reaches last, so it is the one to share.
+    const rows = computeGraph([
+      commit("m", ["b", "c"]),
+      commit("b", ["d", "e"]),
+      commit("c", ["f", "g"]),
+      commit("d", ["x1", "y1"]),
+      commit("e", ["x2", "y2"]),
+      commit("f", ["x3", "y3"]),
+      commit("g", ["x4", "y4"]),
+      commit("n", ["x5", "y5"]),
+      commit("x2"),
+      commit("x3"),
+      commit("x4"),
+      commit("y1"),
+      commit("y2"),
+      commit("y3"),
+      commit("y4"),
+      commit("pad1"),
+      commit("pad2"),
+      commit("pad3"),
+      commit("pad4"),
+      commit("x1"),
+    ]);
+    expect(rows[7]!.before.filter((lane) => lane !== null)).toHaveLength(8);
+    expect(rows[7]!.lane).toBe(0);
+  });
 });

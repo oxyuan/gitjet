@@ -17,7 +17,11 @@ export interface GraphRow {
 }
 
 const LANE_COLORS = 6;
-/** Branches beyond this many run in the last lane instead of a new one. */
+/**
+ * Branches beyond this many share a lane instead of widening the column. When
+ * that happens the lane whose commit is furthest down is the one taken, so the
+ * line the reader is about to reach keeps its own lane.
+ */
 const MAX_LANES = 8;
 /** A lane whose next commit is further away than this is drawn faint. */
 const FAINT_ROWS = 12;
@@ -44,7 +48,21 @@ export function computeGraph(commits: Commit[]): GraphRow[] {
   const firstFree = () => {
     const free = lanes.indexOf(null);
     if (free !== -1) return free;
-    return Math.min(lanes.length, MAX_LANES - 1);
+    if (lanes.length < MAX_LANES) return lanes.length;
+    // Every lane is live. Sharing the last one used to move a branch that is
+    // still running onto a lane another branch owns, which crossed the two
+    // lines for the rest of the page; take the lane whose commit is furthest
+    // away instead.
+    let best = 0;
+    let bestAt = -1;
+    for (let i = 0; i < lanes.length; i++) {
+      const next = at.get(lanes[i]!) ?? Number.MAX_SAFE_INTEGER;
+      if (next > bestAt) {
+        best = i;
+        bestAt = next;
+      }
+    }
+    return best;
   };
 
   for (const commit of commits) {
