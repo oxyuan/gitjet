@@ -548,7 +548,10 @@ use it only for layout work. Vite's port is pinned to 5173 in **both**
   count is non-zero, broadcasts `save-and-close` or `save-and-quit`, and the
   page answers with `Workspace.closeWindow()` or `Workspace.quitApp()` once
   `saveAll` returns no still-dirty id. A failed write leaves the window or the
-  quit canceled rather than losing the edits.
+  quit canceled rather than losing the edits. The allowance those two calls
+  open lasts one attempt: `App.OnQuitCanceled` shuts it again (`cancelSaveGate`)
+  and `openWindow` starts every window with the close gate shut, since the
+  process outlives its window on macOS and a Dock click makes a new one.
 - Edits also save the way IDEA saves them: window deactivation
   (`Settings.SaveOnDeactivation`, IDEA's `isSaveOnFrameDeactivation`, on by
   default) writes every unsaved tab, through the same `saveAll` path with
@@ -699,7 +702,7 @@ bindings, re-check hand-written test fixtures (`graph.test.ts`, `branches.test.t
   TypeScript 7, Vite 8, React 19. No ESLint/Prettier/Biome/golangci config
   exists; formatting is 2-space, double quotes, trailing commas.
 - `github.com/egoist/mygo` (Go) and `mygo-cli`/`mygo-runtime` (npm) are
-  version-coupled at 0.7.4 — bump them together.
+  version-coupled at 1.0.0-beta.9 — bump them together.
 - No cgo anywhere (`purego` loads dylibs); platform code uses build-tagged
   files (`internal/proc/hideconsole_windows.go` and `hideconsole_other.go`),
   not runtime switches, for OS-only imports.
