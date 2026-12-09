@@ -81,6 +81,50 @@ function wrap(text: string, width: number): string[] {
   return lines;
 }
 
+export const SQUASH_SEPARATOR = "\n\n\n";
+
+const AUTOSQUASH_SUBJECT = /^(?:fixup|squash|amend)! (.+)$/;
+
+/** The first line of a commit message, as IDEA's `getSubject` reads it. */
+function subjectOf(message: string): string {
+  const end = message.indexOf("\n");
+  return end < 0 ? message : message.slice(0, end);
+}
+
+/**
+ * IDEA's `GitSquashedCommitsMessage.prettySquash`: the default message of a
+ * squash. It joins the selected messages with a blank-line gap, keeps a
+ * repeated message once, and reduces a `fixup!`/`squash!`/`amend!` commit
+ * whose target is also being squashed to the body that carries its change,
+ * dropping it when it has none. Messages are taken oldest first.
+ */
+export function squashMessage(messages: string[]): string {
+  const cleaned = messages
+    .map((message) => message.replace(/\r\n/g, "\n").trim())
+    .filter((message) => message !== "");
+  const subjects = new Set<string>();
+  for (const message of cleaned) {
+    const subject = subjectOf(message);
+    if (!AUTOSQUASH_SUBJECT.test(subject)) subjects.add(subject);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const message of cleaned) {
+    const subject = subjectOf(message);
+    const target = AUTOSQUASH_SUBJECT.exec(subject);
+    let text = message;
+    if (target && subjects.has(target[1]!)) {
+      const end = message.indexOf("\n");
+      text = end < 0 ? "" : message.slice(end + 1).trim();
+      if (text === "") continue;
+    }
+    if (seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+  }
+  return out.join(SQUASH_SEPARATOR);
+}
+
 /** The word a completion would replace: the path-like token before the caret. */
 export function messageToken(text: string, caret: number): string {
   const before = text.slice(0, caret);

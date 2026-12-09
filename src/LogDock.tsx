@@ -87,6 +87,8 @@ const T = {
     pushCommits: "Push Commits up to Here…",
     fixupCommit: "Create Fixup Commit",
     squashCommit: "Create Squash Commit",
+    squashCommits: "Squash Commits…",
+    rewordCommit: "Edit Commit Message…",
     amendSpecific: "Amend Staged Changes into This Commit…",
     fixupBySubject: "Create Fixup Commit by Subject",
     filterBranches: "Filter branches and tags",
@@ -177,6 +179,8 @@ const T = {
     pushCommits: "推送提交到此为止…",
     fixupCommit: "创建 Fixup 提交",
     squashCommit: "创建 Squash 提交",
+    squashCommits: "压缩提交…",
+    rewordCommit: "编辑提交信息…",
     amendSpecific: "将暂存更改并入此提交…",
     fixupBySubject: "按提交信息创建 Fixup 提交",
     filterBranches: "按分支和标签过滤",
@@ -282,6 +286,8 @@ export function LogDock({
   onRevert,
   onFixupCommit,
   onSquashCommit,
+  onSquashCommits,
+  onRewordCommit,
   onAmendCommit,
   onFixupBySubject,
   onPushCommits,
@@ -337,6 +343,10 @@ export function LogDock({
   onRevert: (hashes: string[]) => void;
   onFixupCommit: (hash: string) => void;
   onSquashCommit: (hash: string) => void;
+  /** IDEA's Squash Commits: fold a run of commits into the oldest one. */
+  onSquashCommits: (commits: Commit[]) => void;
+  /** IDEA's Reword: edit a commit's message, not only the tip's. */
+  onRewordCommit: (commit: Commit) => void;
   onAmendCommit: (hash: string) => void;
   onFixupBySubject: (subject: string) => void;
   onPushCommits: (hash: string) => void;
@@ -646,15 +656,18 @@ export function LogDock({
   }, [markCherry, result?.commits]);
 
   const commitMenu = (commit: Commit, x: number, y: number) => {
+    // chosenOldestFirst is oldest first, so target[0] is the commit a rewrite
+    // starts above and the last one is the commit "push commits" names.
     const target = checked.has(commit.hash) && chosenOldestFirst.length > 1 ? chosenOldestFirst : [commit];
     const hashes = target.map((c) => c.hash);
-    const oldest = target[target.length - 1]!;
+    const oldest = target[0]!;
+    const newest = target[target.length - 1]!;
     const canRewrite = target.length === 1 || (checked.has(commit.hash) && isContiguous);
     let items: ContextItem[];
     if (target.length > 1) {
       items = [
         { label: t("cherryPickMany", { n: target.length }), icon: "cherry", onClick: () => onCherryPick(hashes) },
-        { label: t("pushCommits"), icon: "push", onClick: () => onPushCommits(oldest.hash) },
+        { label: t("pushCommits"), icon: "push", onClick: () => onPushCommits(newest.hash) },
         { label: t("revertMany", { n: target.length }), icon: "revert", onClick: () => onRevert(hashes) },
         {
           label: t("compareVersions"),
@@ -663,9 +676,12 @@ export function LogDock({
           onClick: () => onCompareVersions(hashes[0]!, hashes[1]!),
         },
         { separator: true },
-        canRewrite
-          ? { label: t("rewriteHistory"), icon: "commit", onClick: () => onRewrite(oldest) }
-          : { label: t("rewriteNeedsRange"), disabled: true, onClick: () => {} },
+        ...(canRewrite
+          ? [
+              { label: t("squashCommits"), icon: "commit", onClick: () => onSquashCommits(target) },
+              { label: t("rewriteHistory"), icon: "commit", onClick: () => onRewrite(oldest) },
+            ]
+          : [{ label: t("rewriteNeedsRange"), disabled: true, onClick: () => {} }]),
         { separator: true },
         { label: t("copyRevision"), icon: "copy", onClick: () => onCopy(hashes.join("\n")) },
       ];
@@ -680,6 +696,7 @@ export function LogDock({
         { label: t("pushCommits"), icon: "push", onClick: () => onPushCommits(commit.hash) },
         { label: t("fixupCommit"), icon: "commit", onClick: () => onFixupCommit(hashes[0]!) },
         { label: t("squashCommit"), icon: "commit", onClick: () => onSquashCommit(hashes[0]!) },
+        { label: t("rewordCommit"), icon: "commit", onClick: () => onRewordCommit(commit) },
         { label: t("amendSpecific"), icon: "commit", onClick: () => onAmendCommit(commit.hash) },
         { label: t("fixupBySubject"), icon: "commit", onClick: () => onFixupBySubject(commit.subject) },
         { separator: true },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { reformatCommitMessage } from "./commitMessage";
+import { reformatCommitMessage, squashMessage } from "./commitMessage";
 
 describe("reformatCommitMessage", () => {
   it("keeps the subject and wraps the body", () => {
@@ -24,5 +24,28 @@ describe("reformatCommitMessage", () => {
 
   it("returns an empty message for blank input", () => {
     expect(reformatCommitMessage("  \n\t\n")).toBe("");
+  });
+});
+
+describe("squashMessage", () => {
+  it("joins the messages in order with a blank-line gap", () => {
+    expect(squashMessage(["second\n\nbody of second", "third"])).toBe(
+      "second\n\nbody of second\n\n\nthird",
+    );
+  });
+
+  it("drops an autosquash commit whose target is squashed with it", () => {
+    expect(squashMessage(["second feature", "fixup! second feature"])).toBe("second feature");
+    expect(squashMessage(["second feature", "amend! second feature\n\ncorrected body"])).toBe(
+      "second feature\n\n\ncorrected body",
+    );
+  });
+
+  it("keeps an autosquash commit whose target is not in the selection", () => {
+    expect(squashMessage(["fixup! something else"])).toBe("fixup! something else");
+  });
+
+  it("keeps a repeated message once", () => {
+    expect(squashMessage(["same", "other", "same"])).toBe("same\n\n\nother");
   });
 });

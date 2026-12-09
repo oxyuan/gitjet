@@ -417,3 +417,162 @@ func TestRewordWithoutAMessageKeepsTheCommitMessage(t *testing.T) {
 		t.Fatalf("operation = %q after a finished rewrite", op)
 	}
 }
+
+func TestRewordCommitOfTheTipKeepsTheIndexAndTheTree(t *testing.T) {
+	repo, dir := newTestRepo(t)
+	commitFile(t, dir, "b.txt", "b\n", "second")
+	tree := runGit(t, dir, "rev-parse", "HEAD^{tree}")
+	author := runGit(t, dir, "log", "-1", "--format=%an <%ae>")
+	// A staged change must stay staged: a reword edits the message only.
+	writeFile(t, dir, "a.txt", "one\nchanged\n")
+	runGit(t, dir, "add", "a.txt")
+
+	res, err := repo.RewordCommit(context.Background(), "HEAD", "second, reworded\n\nwith a body")
+	if err != nil {
+		t.Fatalf("RewordCommit: %v", err)
+	}
+	if res.Subject != "second, reworded" {
+		t.Errorf("subject = %q", res.Subject)
+	}
+	if got := runGit(t, dir, "rev-parse", "HEAD^{tree}"); got != tree {
+		t.Errorf("tree changed: %s != %s", got, tree)
+	}
+	if got := runGit(t, dir, "log", "-1", "--format=%an <%ae>"); got != author {
+		t.Errorf("author = %q, want %q", got, author)
+	}
+	if got := runGit(t, dir, "diff", "--cached", "--name-only"); got != "a.txt" {
+		t.Errorf("staged paths = %q, want a.txt", got)
+	}
+	if body := runGit(t, dir, "log", "-1", "--format=%B"); !strings.Contains(body, "with a body") {
+		t.Errorf("body = %q", body)
+	}
+}
+
+func TestRewordCommitOfAnOlderCommitReplaysItsDescendants(t *testing.T) {
+	repo, dir := newTestRepo(t)
+	c1 := commitFile(t, dir, "b.txt", "b\n", "second")
+	c2 := commitFile(t, dir, "c.txt", "c\n", "third")
+	tree := runGit(t, dir, "rev-parse", "HEAD^{tree}")
+	root := runGit(t, dir, "rev-parse", "HEAD~2")
+
+	if _, err := repo.RewordCommit(context.Background(), c1, "second, reworded"); err != nil {
+		t.Fatalf("RewordCommit: %v", err)
+	}
+	subjects := logSubjects(t, dir)
+	if len(subjects) != 3 || subjects[1] != "second, reworded" || subjects[2] != "third" {
+		t.Fatalf("subjects = %v", subjects)
+	}
+	if got := runGit(t, dir, "rev-parse", "HEAD^{tree}"); got != tree {
+		t.Errorf("tree changed: %s != %s", got, tree)
+	}
+	if runGit(t, dir, "rev-parse", "HEAD~1") == c2 {
+		t.Error("the descendant kept its hash; the replay did not run")
+	}
+	if got := runGit(t, dir, "rev-parse", "HEAD~2"); got != root {
+		t.Errorf("the root moved: %s != %s", got, root)
+	}
+}
+
+func TestRewordCommitHandlesTheRootAndAMergeTip(t *testing.T) {
+	repo, dir := newTestRepo(t)
+	root := runGit(t, dir, "rev-parse", "HEAD")
+	commitFile(t, dir, "b.txt", "b\n", "second")
+	if _, err := repo.RewordCommit(context.Background(), root, "new root message"); err == nil ||
+		!strings.Contains(err.Error(), "first commit") {
+		t.Fatalf("error = %v, want a root commit refusal", err)
+	}
+
+	runGit(t, dir, "checkout", "-q", "-b", "side")
+	commitFile(t, dir, "side.txt", "side\n", "side")
+	runGit(t, dir, "checkout", "-q", "main")
+	commitFile(t, dir, "main.txt", "main\n", "main")
+	runGit(t, dir, "merge", "-q", "--no-ff", "-m", "merge side", "side")
+	merge := runGit(t, dir, "rev-parse", "HEAD")
+
+	if _, err := repo.RewordCommit(context.Background(), merge, "reworded merge"); err != nil {
+		t.Fatalf("RewordCommit of a merge tip should amend it: %v", err)
+	}
+	if got := runGit(t, dir, "log", "-1", "--format=%s"); got != "reworded merge" {
+		t.Errorf("merge subject = %q", got)
+	}
+}
+
+func TestSquashCommitsFoldsTheSelectionIntoTheOldest(t *testing.T) {
+	repo, dir := newTestRepo(t)
+	second := commitFile(t, dir, "b.txt", "b\n", "second")
+	third := commitFile(t, dir, "c.txt", "c\n", "third")
+	commitFile(t, dir, "d.txt", "d\n", "fourth")
+	treeBefore := runGit(t, dir, "rev-parse", "HEAD^{tree}")
+
+	res, err := repo.SquashCommits(context.Background(), []string{third, second}, "combined\n\nboth changes")
+	if err != nil {
+		t.Fatalf("SquashCommits: %v", err)
+	}
+	subjects := logSubjects(t, dir)
+	want := []string{"initial", "combined", "fourth"}
+	if strings.Join(subjects, "|") != strings.Join(want, "|") {
+		t.Errorf("subjects = %q, want %q", subjects, want)
+	}
+	if got := runGit(t, dir, "rev-parse", "HEAD^{tree}"); got != treeBefore {
+		t.Errorf("tree changed: %s, want %s", got, treeBefore)
+	}
+	// The squashed commit replaces the oldest selected one, so the branch
+	// tip stays the commit that followed the selection.
+	if res.Subject != "fourth" || res.Hash != runGit(t, dir, "rev-parse", "HEAD") {
+		t.Errorf("result = %+v, want the unchanged tip", res)
+	}
+	messages := logMessages(t, dir)
+	if !strings.Contains(messages[1], "both changes") {
+		t.Errorf("squashed message lost its body: %q", messages[1])
+	}
+	if got := runGit(t, dir, "rev-parse", "--abbrev-ref", "HEAD"); got != "main" {
+		t.Errorf("branch = %q, want main", got)
+	}
+}
+
+func TestSquashCommitsRejectsASelectionThatIsNotConsecutive(t *testing.T) {
+	repo, dir := newTestRepo(t)
+	second := commitFile(t, dir, "b.txt", "b\n", "second")
+	commitFile(t, dir, "c.txt", "c\n", "third")
+	fourth := commitFile(t, dir, "d.txt", "d\n", "fourth")
+
+	_, err := repo.SquashCommits(context.Background(), []string{fourth, second}, "combined")
+	if err == nil || !strings.Contains(err.Error(), "consecutive") {
+		t.Fatalf("error = %v, want a consecutive-selection refusal", err)
+	}
+	if got := strings.Join(logSubjects(t, dir), "|"); got != "initial|second|third|fourth" {
+		t.Errorf("history changed by a rejected squash: %q", got)
+	}
+}
+
+func TestSquashCommitsRejectsAmbiguousSelections(t *testing.T) {
+	repo, dir := newTestRepo(t)
+	second := commitFile(t, dir, "b.txt", "b\n", "second")
+	commitFile(t, dir, "c.txt", "c\n", "third")
+	root := runGit(t, dir, "rev-list", "--max-parents=0", "HEAD")
+
+	cases := []struct {
+		name   string
+		hashes []string
+		want   string
+	}{
+		{"one commit", []string{second}, "at least two"},
+		{"no commit", nil, "choose a commit"},
+		{"the root", []string{second, root}, "first commit of the history"},
+		{"a merge commit", []string{second, "deadbeef"}, "not a commit"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			_, err := repo.SquashCommits(context.Background(), c.hashes, "combined")
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("error = %v, want %q", err, c.want)
+			}
+		})
+	}
+	if _, err := repo.SquashCommits(context.Background(), []string{second}, ""); err == nil || !strings.Contains(err.Error(), "needs a message") {
+		t.Errorf("blank message error = %v", err)
+	}
+	if got := strings.Join(logSubjects(t, dir), "|"); got != "initial|second|third" {
+		t.Errorf("history changed: %q", got)
+	}
+}

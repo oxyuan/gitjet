@@ -878,6 +878,42 @@ func (g *Git) AmendCommit(hash, message string) (git.CommitResult, error) {
 	return res, nil
 }
 
+// RewordCommit replaces one commit's message, leaving its tree and its
+// place in the history alone.
+func (g *Git) RewordCommit(hash, message string) (git.CommitResult, error) {
+	repo, err := g.c.currentRepo()
+	if err != nil {
+		return git.CommitResult{}, err
+	}
+	ctx, trace := git.WithCommandTrace(context.Background())
+	started := time.Now()
+	res, err := repo.RewordCommit(ctx, hash, message)
+	g.journalOperation(repo, JournalEntry{Action: "reword-commit", Commands: *trace, Output: res.Output}, err, started)
+	if err != nil {
+		return res, err
+	}
+	g.notify()
+	return res, nil
+}
+
+// SquashCommits folds a selection of consecutive commits into the oldest
+// one, with the message the page produced.
+func (g *Git) SquashCommits(hashes []string, message string) (git.CommitResult, error) {
+	repo, err := g.c.currentRepo()
+	if err != nil {
+		return git.CommitResult{}, err
+	}
+	ctx, trace := git.WithCommandTrace(context.Background())
+	started := time.Now()
+	res, err := repo.SquashCommits(ctx, hashes, message)
+	g.journalOperation(repo, JournalEntry{Action: "squash-commits", Commands: *trace, Output: res.Output}, err, started)
+	if err != nil {
+		return res, err
+	}
+	g.notify()
+	return res, nil
+}
+
 // CommitChecks reports what the settings ask to warn about before a commit.
 func (g *Git) CommitChecks(paths []string) ([]git.CommitWarning, error) {
 	repo, err := g.c.currentRepo()

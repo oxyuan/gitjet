@@ -278,6 +278,16 @@ const T = {
     "tag.messagePlaceholder": "Release 1.0.0",
     "tag.force": "Replace an existing tag (-f)",
     "tag.create": "Create Tag",
+    "reword.title": "Edit Commit Message",
+    "reword.note": "Edit the message of commit {hash} by {author}.",
+    "reword.message": "Commit message",
+    "reword.hint": "The commit keeps its content and its author; every commit after it is replayed with a new hash.",
+    "reword.save": "Reword",
+    "squash.title": "Squashed Commit Message",
+    "squash.note": "Edit the message for {n} squashed commits.",
+    "squash.message": "Commit message",
+    "squash.hint": "The squashed commit takes the place of the oldest selected commit and keeps its author; every later commit is replayed with a new hash.",
+    "squash.save": "Squash",
     "stash.title": "Stash Changes",
     "stash.message": "Message",
     "stash.messagePlaceholder": "WIP on feature",
@@ -596,6 +606,16 @@ const T = {
     "tag.messagePlaceholder": "发布 1.0.0",
     "tag.force": "替换已有标签（-f）",
     "tag.create": "创建标签",
+    "reword.title": "编辑提交信息",
+    "reword.note": "编辑 {author} 的提交 {hash} 的提交信息。",
+    "reword.message": "提交信息",
+    "reword.hint": "提交内容与作者保持不变；其后的每个提交都会被重放并获得新的哈希。",
+    "reword.save": "重写",
+    "squash.title": "压缩后的提交信息",
+    "squash.note": "编辑 {n} 个提交压缩后的提交信息。",
+    "squash.message": "提交信息",
+    "squash.hint": "压缩后的提交取代选中的最早一个提交并保留其作者；其后的每个提交都会被重放并获得新的哈希。",
+    "squash.save": "压缩",
     "stash.title": "Stash 更改",
     "stash.message": "说明",
     "stash.messagePlaceholder": "功能开发中",
@@ -2850,6 +2870,118 @@ export function TagDialog({
         <Checkbox checked={force} onChange={setForce} label={t("tag.force")} />
       </div>
     </Modal>
+  );
+}
+
+/**
+ * IDEA's `GitNewCommitMessageActionDialog`: reword and squash share one
+ * editor, since both only ask for the message the rewritten commit carries.
+ */
+function CommitMessageDialog({
+  title,
+  note,
+  hint,
+  label,
+  save,
+  message,
+  onClose,
+  onSubmit,
+}: {
+  title: string;
+  note: string;
+  hint: string;
+  label: string;
+  save: string;
+  message: string;
+  onClose: () => void;
+  onSubmit: (message: string) => void;
+}) {
+  const t = useT(T);
+  // The dialog starts from the full message, body included, so a reword can
+  // fix a typo without retyping the rest.
+  const [text, setText] = useState(message);
+  return (
+    <Modal
+      title={title}
+      icon="commit"
+      width={520}
+      onClose={onClose}
+      footer={
+        <>
+          <Button onClick={onClose}>{t("common.cancel")}</Button>
+          <Button variant="primary" onClick={() => onSubmit(text)} disabled={!text.trim()}>
+            {save}
+          </Button>
+        </>
+      }
+    >
+      <div className="dialog-form">
+        <div className="dialog-note">{note}</div>
+        <Field label={label} hint={hint}>
+          <textarea
+            className="text-input tag-message"
+            rows={8}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            autoFocus
+          />
+        </Field>
+      </div>
+    </Modal>
+  );
+}
+
+export function RewordDialog({
+  hash,
+  author,
+  message,
+  onClose,
+  onSubmit,
+}: {
+  hash: string;
+  author: string;
+  message: string;
+  onClose: () => void;
+  onSubmit: (hash: string, message: string) => void;
+}) {
+  const t = useT(T);
+  return (
+    <CommitMessageDialog
+      title={t("reword.title")}
+      note={t("reword.note", { hash: shortHash(hash), author })}
+      hint={t("reword.hint")}
+      label={t("reword.message")}
+      save={t("reword.save")}
+      message={message}
+      onClose={onClose}
+      onSubmit={(text) => onSubmit(hash, text)}
+    />
+  );
+}
+
+export function SquashDialog({
+  hashes,
+  message,
+  onClose,
+  onSubmit,
+}: {
+  hashes: string[];
+  message: string;
+  onClose: () => void;
+  onSubmit: (hashes: string[], message: string) => void;
+}) {
+  const t = useT(T);
+  return (
+    <CommitMessageDialog
+      title={t("squash.title")}
+      note={t("squash.note", { n: hashes.length })}
+      hint={t("squash.hint")}
+      label={t("squash.message")}
+      save={t("squash.save")}
+      message={message}
+      onClose={onClose}
+      onSubmit={(text) => onSubmit(hashes, text)}
+    />
   );
 }
 

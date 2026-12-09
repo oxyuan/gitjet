@@ -219,6 +219,211 @@ func (r *Repo) Rewrite(ctx context.Context, onto string, steps []PlanStep) (stri
 	return r.runPlan(ctx, state, false)
 }
 
+// RewordCommit replaces one commit's message and keeps everything else: the
+// tree, the author and the order of the history. The tip is amended with
+// --only, so the index and the working tree stay out of the commit; an
+// older commit is replayed with the new message through a rewrite plan,
+// which gives every commit after it a new hash, as IDEA's reword does.
+func (r *Repo) RewordCommit(ctx context.Context, hash, message string) (CommitResult, error) {
+	hash = strings.TrimSpace(hash)
+	if hash == "" || strings.HasPrefix(hash, "-") {
+		return CommitResult{}, errors.New("invalid revision")
+	}
+	if strings.TrimSpace(message) == "" {
+		return CommitResult{}, errors.New("a commit needs a message")
+	}
+	if err := r.historyEditBlocked(); err != nil {
+		return CommitResult{}, err
+	}
+	full, err := r.run(ctx, "rev-parse", "--verify", "--quiet", hash+"^{commit}")
+	if err != nil {
+		return CommitResult{}, fmt.Errorf("%s is not a commit", hash)
+	}
+	full = strings.TrimSpace(full)
+	if _, err := r.run(ctx, "merge-base", "--is-ancestor", full, "HEAD"); err != nil {
+		return CommitResult{}, fmt.Errorf("%s is not on the current branch", short(full))
+	}
+	head, err := r.run(ctx, "rev-parse", "HEAD")
+	if err != nil {
+		return CommitResult{}, err
+	}
+	if strings.TrimSpace(head) == full {
+		r.write.Lock()
+		defer r.write.Unlock()
+		if _, err := r.runInput(ctx, message, "commit", "--amend", "--only", "--no-verify", "-F", "-"); err != nil {
+			return CommitResult{}, err
+		}
+		return r.headCommitResult(ctx), nil
+	}
+	parents, err := r.parents(ctx, full)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	if len(parents) > 1 {
+		return CommitResult{}, fmt.Errorf("%s is a merge commit, which cannot be reworded", short(full))
+	}
+	if len(parents) == 0 {
+		return CommitResult{}, errors.New("the first commit of the history has no earlier commit to replay from")
+	}
+	commits, err := r.RewritePlan(ctx, parents[0])
+	if err != nil {
+		return CommitResult{}, err
+	}
+	steps := make([]PlanStep, 0, len(commits))
+	found := false
+	for _, c := range commits {
+		if c.Hash == full {
+			found = true
+			steps = append(steps, PlanStep{Hash: c.Hash, Action: PlanReword, Message: message})
+			continue
+		}
+		steps = append(steps, PlanStep{Hash: c.Hash, Action: PlanPick})
+	}
+	if !found {
+		return CommitResult{}, fmt.Errorf("%s is not on the current branch", short(full))
+	}
+	if _, err := r.Rewrite(ctx, parents[0], steps); err != nil {
+		return CommitResult{}, err
+	}
+	return r.headCommitResult(ctx), nil
+}
+
+// SquashCommits folds a selection of consecutive commits into the oldest
+// one, with the message the dialog produced. Every other commit of the
+// range is replayed unchanged, so the squashed commit takes the place and
+// the author of the oldest selected commit, as IDEA's Squash Commits does.
+func (r *Repo) SquashCommits(ctx context.Context, hashes []string, message string) (CommitResult, error) {
+	if strings.TrimSpace(message) == "" {
+		return CommitResult{}, errors.New("a commit needs a message")
+	}
+	if err := r.historyEditBlocked(); err != nil {
+		return CommitResult{}, err
+	}
+	selected, err := r.resolveCommits(ctx, hashes)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	if len(selected) < 2 {
+		return CommitResult{}, errors.New("choose at least two commits to squash")
+	}
+	oldest := selected[0]
+	for _, h := range selected[1:] {
+		if _, err := r.run(ctx, "merge-base", "--is-ancestor", h, oldest); err == nil {
+			oldest = h
+		}
+	}
+	parents, err := r.parents(ctx, oldest)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	if len(parents) == 0 {
+		return CommitResult{}, errors.New("the first commit of the history cannot be squashed")
+	}
+	if len(parents) > 1 {
+		return CommitResult{}, fmt.Errorf("%s is a merge commit, which cannot be squashed", short(oldest))
+	}
+	commits, err := r.RewritePlan(ctx, parents[0])
+	if err != nil {
+		return CommitResult{}, err
+	}
+	wanted := make(map[string]bool, len(selected))
+	for _, h := range selected {
+		wanted[h] = true
+	}
+	first, last := -1, -1
+	for i, c := range commits {
+		if c.Merge && wanted[c.Hash] {
+			return CommitResult{}, fmt.Errorf("%s is a merge commit, which cannot be squashed", c.Short)
+		}
+		if !wanted[c.Hash] {
+			continue
+		}
+		if first < 0 {
+			first = i
+		}
+		last = i
+	}
+	if first < 0 || last-first+1 != len(selected) {
+		return CommitResult{}, errors.New("the commits to squash must be consecutive")
+	}
+	if oldest != commits[first].Hash {
+		return CommitResult{}, errors.New("the commits to squash must be consecutive")
+	}
+	steps := make([]PlanStep, 0, len(commits))
+	for i, c := range commits {
+		switch {
+		case i == first:
+			steps = append(steps, PlanStep{Hash: c.Hash, Action: PlanReword, Message: message})
+		case i > first && i <= last:
+			steps = append(steps, PlanStep{Hash: c.Hash, Action: PlanFixup})
+		default:
+			steps = append(steps, PlanStep{Hash: c.Hash, Action: PlanPick})
+		}
+	}
+	if _, err := r.Rewrite(ctx, parents[0], steps); err != nil {
+		return CommitResult{}, err
+	}
+	return r.headCommitResult(ctx), nil
+}
+
+// resolveCommits turns page-supplied hashes into full commit hashes on the
+// current branch, dropping duplicates and keeping the page's order.
+func (r *Repo) resolveCommits(ctx context.Context, hashes []string) ([]string, error) {
+	seen := make(map[string]bool, len(hashes))
+	resolved := make([]string, 0, len(hashes))
+	for _, h := range hashes {
+		h = strings.TrimSpace(h)
+		if h == "" || strings.HasPrefix(h, "-") {
+			return nil, errors.New("invalid revision")
+		}
+		full, err := r.run(ctx, "rev-parse", "--verify", "--quiet", h+"^{commit}")
+		if err != nil {
+			return nil, fmt.Errorf("%s is not a commit", h)
+		}
+		full = strings.TrimSpace(full)
+		if seen[full] {
+			continue
+		}
+		if _, err := r.run(ctx, "merge-base", "--is-ancestor", full, "HEAD"); err != nil {
+			return nil, fmt.Errorf("%s is not on the current branch", short(full))
+		}
+		seen[full] = true
+		resolved = append(resolved, full)
+	}
+	if len(resolved) == 0 {
+		return nil, errors.New("choose a commit first")
+	}
+	return resolved, nil
+}
+
+// historyEditBlocked refuses to rewrite history while another operation
+// owns the working tree or a rewrite plan is still waiting to continue.
+func (r *Repo) historyEditBlocked() error {
+	if r.sequencerBusy() {
+		return errors.New("finish the operation in progress before editing a commit")
+	}
+	if _, paused := r.readPlan(); paused {
+		return errors.New("finish the rewrite in progress before editing a commit")
+	}
+	return nil
+}
+
+// headCommitResult describes the commit the branch now points at.
+func (r *Repo) headCommitResult(ctx context.Context) CommitResult {
+	res := CommitResult{}
+	if h, err := r.run(ctx, "rev-parse", "HEAD"); err == nil {
+		res.Hash = strings.TrimSpace(h)
+		res.Short = short(res.Hash)
+	}
+	if s, err := r.run(ctx, "log", "-1", "--format=%s"); err == nil {
+		res.Subject = strings.TrimSpace(s)
+	}
+	if res.Subject != "" {
+		res.Output = fmt.Sprintf("%s %s", res.Short, res.Subject)
+	}
+	return res
+}
+
 // runPlan replays the remaining steps. It expects r.write to be held.
 func (r *Repo) runPlan(ctx context.Context, state *planState, committed bool) (string, error) {
 	var out strings.Builder

@@ -27,6 +27,7 @@ import { CommitPanel, entriesFor, type CommitActions, type CommitForm, type File
 import { ConsolePanel } from "./ConsolePanel";
 import type { StashActions } from "./StashRows";
 import { SourceTree } from "./SourceTree";
+import { squashMessage } from "./commitMessage";
 import { normalizeTabOrder, type ToolTab, TOOL_TABS, TOOL_TAB_ICONS } from "./tabs";
 import { isProtectedBranch } from "./protected";
 import { DiffView, ThreeWayView, diffRevisions } from "./DiffView";
@@ -40,6 +41,8 @@ import {
   RebaseDialog,
   PushCommitsDialog,
   ResetDialog,
+  RewordDialog,
+  SquashDialog,
   SettingsDialog,
   StashDialog,
   StashDetailDialog,
@@ -304,6 +307,8 @@ const T = {
     externalDiffFailed: "The difftool could not be opened",
     commitChecksMessage: "{n} problems were found. Commit anyway?",
     commitAnyway: "Commit Anyway",
+    reworded: "Commit message updated",
+    squashed: "Commits squashed",
     amendSpecificTitle: "Amend into this commit",
     amendSpecificMessage: "Fold the staged changes into {hash} and replay the commits after it?",
     amendNeedsStaged: "Stage the changes to amend into this commit first.",
@@ -550,6 +555,8 @@ const T = {
     externalDiffFailed: "无法打开差异工具",
     commitChecksMessage: "发现 {n} 个问题，仍要提交吗？",
     commitAnyway: "仍然提交",
+    reworded: "提交信息已更新",
+    squashed: "提交已压缩",
     amendSpecificTitle: "并入此提交",
     amendSpecificMessage: "把暂存区的更改并入 {hash}，并重放它之后的提交？",
     amendNeedsStaged: "请先暂存要并入此提交的更改。",
@@ -673,6 +680,8 @@ type Dialog =
   | { kind: "push"; setUpstream: boolean; branch?: string; upstream?: string }
   | { kind: "pull" }
   | { kind: "reset"; hash: string; subject: string }
+  | { kind: "reword"; hash: string; author: string; message: string }
+  | { kind: "squash"; hashes: string[]; message: string }
   | { kind: "tag"; start: string }
   | { kind: "stash" }
   | { kind: "changelist"; mode: "new" | "rename"; id?: string; name?: string; comment?: string }
@@ -1917,6 +1926,40 @@ function AppShell({ onLangChange }: { onLangChange: (lang: Lang) => void }) {
       const diff = await Git.diff(opts);
       openDoc({ id: `diff:${opts.target}:${opts.revision}:${opts.path}`, title: opts.path, kind: "diff", diff, opts });
     });
+
+  /** IDEA's Reword: edit any commit's message without staging anything. */
+  const rewordCommit = (commit: Commit) => {
+    setDialog({ kind: "reword", hash: commit.hash, author: commit.author, message: commit.message });
+  };
+
+  const applyReword = (hash: string, message: string) => {
+    setDialog(null);
+    void withBusy(async () => {
+      const result = await Git.rewordCommit(hash, message);
+      notify("success", t("reworded"), result.subject);
+      await reload(false);
+      void loadLog(true);
+    });
+  };
+
+  /** IDEA's Squash Commits: fold a run of commits into the oldest one. */
+  const squashCommits = (commits: Commit[]) => {
+    setDialog({
+      kind: "squash",
+      hashes: commits.map((c) => c.hash),
+      message: squashMessage(commits.map((c) => c.message)),
+    });
+  };
+
+  const applySquash = (hashes: string[], message: string) => {
+    setDialog(null);
+    void withBusy(async () => {
+      const result = await Git.squashCommits(hashes, message);
+      notify("success", t("squashed"), result.subject);
+      await reload(false);
+      void loadLog(true);
+    });
+  };
 
   /** Fold the index into an older commit, then replay its descendants. */
   const amendSpecific = async (hash: string) => {
@@ -3708,6 +3751,8 @@ function AppShell({ onLangChange }: { onLangChange: (lang: Lang) => void }) {
             onBrowseRevision={(hash) => void openRevisionTree(hash)}
             onFixupCommit={(hash) => void commitFixup(hash, false)}
             onSquashCommit={(hash) => void commitFixup(hash, true)}
+            onSquashCommits={squashCommits}
+            onRewordCommit={rewordCommit}
             onAmendCommit={(hash) => void amendSpecific(hash)}
             onFixupBySubject={(subject) => void fixupBySubject(subject)}
             onRevert={(hashes) => void revert(hashes)}
@@ -4017,6 +4062,23 @@ function AppShell({ onLangChange }: { onLangChange: (lang: Lang) => void }) {
       )}
       {dialog?.kind === "tag" && (
         <TagDialog start={dialog.start} onClose={() => setDialog(null)} onSubmit={(opts) => void createTag(opts)} />
+      )}
+      {dialog?.kind === "reword" && (
+        <RewordDialog
+          hash={dialog.hash}
+          author={dialog.author}
+          message={dialog.message}
+          onClose={() => setDialog(null)}
+          onSubmit={applyReword}
+        />
+      )}
+      {dialog?.kind === "squash" && (
+        <SquashDialog
+          hashes={dialog.hashes}
+          message={dialog.message}
+          onClose={() => setDialog(null)}
+          onSubmit={applySquash}
+        />
       )}
       {dialog?.kind === "stash" && (
         <StashDialog onClose={() => setDialog(null)} onSubmit={(opts) => stashPush(opts)} />
