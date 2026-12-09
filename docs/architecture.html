@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh">
+<head>
+<meta charset="utf-8">
+<title>GitJet 架构</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --panel2:#1e222b; --line:#2f3542;
+    --tx:#dfe3ea; --mut:#8b93a3; --accent:#7aa2f7; --green:#86c98b;
+    --orange:#e0af68; --red:#f07178; --purple:#bb9af7;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--tx);
+    font:13px/1.5 -apple-system,BlinkMacSystemFont,"SF Mono",Menlo,monospace;padding:22px 24px 28px}
+  h1{font-size:15px;margin:0 0 2px;letter-spacing:.02em}
+  .sub{color:var(--mut);font-size:11.5px;margin-bottom:16px}
+  .layer{display:grid;grid-template-columns:112px 1fr;gap:12px;align-items:stretch}
+  .tag{font-size:10.5px;letter-spacing:.08em;text-transform:uppercase;color:var(--mut);
+    padding-top:9px;text-align:right}
+  .box{background:var(--panel);border:1px solid var(--line);border-radius:7px;padding:8px 10px}
+  .box h2{font-size:12px;margin:0 0 6px;font-weight:600;color:var(--accent);letter-spacing:.01em}
+  .box h2 small{color:var(--mut);font-weight:400;font-size:10.5px;margin-left:6px;letter-spacing:0}
+  .row{display:flex;flex-wrap:wrap;gap:6px}
+  .cell{background:var(--panel2);border:1px solid var(--line);border-radius:5px;
+    padding:4px 7px;font-size:11.5px;white-space:nowrap}
+  .cell b{font-weight:600;color:#fff}
+  .cell .d{color:var(--mut);font-size:10.5px}
+  .cell.w{white-space:normal}
+  .g{border-color:#2c4436;color:var(--green)}
+  .o{border-color:#4a3c26;color:var(--orange)}
+  .p{border-color:#3b2f52;color:var(--purple)}
+  .r{border-color:#4a2a2d;color:var(--red)}
+  .arrow{display:flex;align-items:center;gap:10px;padding:5px 0 5px 124px;color:var(--mut);font-size:11px}
+  .arrow .bar{flex:0 0 auto;color:var(--accent)}
+  .note{color:var(--mut);font-size:10.5px}
+  .bottom{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin-top:14px}
+  .kev{display:grid;grid-template-columns:86px 1fr;gap:4px 10px;font-size:11px;color:var(--mut)}
+  .kev code{color:var(--tx);font-size:11px}
+  .legend{display:flex;gap:14px;flex-wrap:wrap;font-size:11px;color:var(--mut);margin-bottom:14px}
+  .legend i{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:5px;
+    vertical-align:middle;border:1px solid var(--line)}
+</style>
+</head>
+<body>
+<h1>GitJet — 三层架构，一个方向的控制流</h1>
+<div class="sub">真实 git 由 Go 驱动并解析 → 通过 MyGo 类型化 IPC → React SPA 在系统 WebView 中渲染。没有 git 重实现，没有 router / 状态库 / ORM。</div>
+
+<div class="legend">
+  <span><i style="background:#171a21;border-color:#2c4436"></i>执行层（唯一运行 git）</span>
+  <span><i style="background:#171a21;border-color:#4a3c26"></i>宿主层</span>
+  <span><i style="background:#171a21;border-color:#3b2f52"></i>IPC / 边界</span>
+  <span><i style="background:#171a21;border-color:#4a2a2d"></i>外部进程 / 磁盘</span>
+</div>
+
+<div class="layer">
+  <div class="tag">Entry</div>
+  <div class="box">
+    <h2>main.go <small>→ app.Run()</small></h2>
+    <div class="row"><span class="cell"><b>app.Run</b> <span class="d">窗口 · 原生菜单 · 事件 · recents · saveGate</span></span></div>
+  </div>
+</div>
+
+<div class="arrow"><span class="bar">▲</span>嵌入 dist/ · WKWebView / WebView2 · 页面持有全部 UI 状态</div>
+
+<div class="layer">
+  <div class="tag">UI · src/</div>
+  <div class="box">
+    <h2>React SPA <small>无 router，无 store；dock/tab/dialog 状态全在 App.tsx，props 下传</small></h2>
+    <div class="row">
+      <span class="cell"><b>App.tsx</b> <span class="d">命令分发 · reload · op 流 · navHistory</span></span>
+      <span class="cell">CommitPanel</span><span class="cell">DiffView · ThreeWayView</span><span class="cell">ConflictView · MergeWindow</span>
+      <span class="cell">SourceView · SourceEditor</span><span class="cell">FileTree · SourceTree</span><span class="cell">LogDock · JournalView</span>
+      <span class="cell">Branches / Stash / Console</span><span class="cell">Dialogs.tsx</span><span class="cell">NotificationCenter</span>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <span class="cell p"><b>纯逻辑模块</b> <span class="d">React-free + 同目录 test</span></span>
+      <span class="cell p">diff · graph · changes · branches · merge</span>
+      <span class="cell p">myers · ideaDiff · worddiff · wordmerge</span>
+      <span class="cell p">syntax · highlight · explorer · paths · tabs</span>
+      <span class="cell p">navigation · lsp.ts · editor.ts (CodeMirror 6)</span>
+    </div>
+  </div>
+</div>
+
+<div class="arrow"><span class="bar">▲</span>请求路径：<span>Git.stage(paths) → promise（bind 由 mygo-runtime 打包参数）</span>　<span style="color:var(--green)">▼</span> 推送路径：<span>events.appCommand("commit"|"refresh"|"open:&lt;path&gt;") · events.repoChanged · events.gitLsp</span></div>
+
+<div class="layer">
+  <div class="tag">IPC</div>
+  <div class="box">
+    <h2>MyGo 类型化绑定 <small>src/mygo.ts 由 bun run generate 生成，禁止手改</small></h2>
+    <div class="row">
+      <span class="cell p"><b>Bind</b> Workspace · Git <span class="d">(T, error) — err.message 原样到 UI</span></span>
+      <span class="cell p"><b>Event</b> app:command · repo:changed · git:lsp</span>
+      <span class="cell p"><b>Channel&lt;string&gt;</b> <span class="d">Push/Pull/Fetch/Console 流；先 for await 再 await promise</span></span>
+    </div>
+  </div>
+</div>
+
+<div class="arrow"><span class="bar">▲</span>JSON 编解码 · 每个窗口是独立进程（OpenInWindow 重新 exec 自身）</div>
+
+<div class="layer">
+  <div class="tag">Host · internal/app</div>
+  <div class="box">
+    <h2>MyGo 宿主 <small>共享一个 core struct，两个绑定服务，两个事件，磁盘设置，轮询</small></h2>
+    <div class="row">
+      <span class="cell o"><b>service.go</b> <span class="d">Workspace / Git 方法 · Bootstrap · 1.5s 轮询</span></span>
+      <span class="cell o"><b>run.go</b> <span class="d">窗口 · 菜单加速键 · recents · OnClose/saveGate</span></span>
+      <span class="cell o"><b>settings.go</b> <span class="d">core · Settings.clamp() · RepoMeta</span></span>
+      <span class="cell o"><b>lsp.go</b> <span class="d">语言服务器桥 · 每 pack 一个 session</span></span>
+      <span class="cell o">contextmenu.go · i18n.go · journal.go</span>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <span class="cell"><b>preserveLocalChanges</b> <span class="d">脏树 stash → pop --index；冲突时保留并说明</span></span>
+      <span class="cell"><b>saveGate</b> <span class="d">dirtyDocs&gt;0 拦截关闭/退出 → save-and-close</span></span>
+    </div>
+  </div>
+</div>
+
+<div class="arrow"><span class="bar">▼</span>所有 git 访问唯一入口：<span>git.Repo</span>　<span style="color:var(--orange)">（internal/app 只额外校验 Reveal）</span></div>
+
+<div class="layer">
+  <div class="tag">Git · internal/git</div>
+  <div class="box">
+    <h2>唯一执行 git 的包 <small>每个方法解析 git 输出成带 JSON tag 的 struct</small></h2>
+    <div class="row">
+      <span class="cell g"><b>git.go</b> <span class="d">Repo · Open · command · gitEnv · cleanPath · literalPath · blobArgs</span></span>
+      <span class="cell g"><b>Repo.write</b> <span class="d">写操作串行化；读方法不加锁，轮询不被 push 阻塞</span></span>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <span class="cell g">status.go <span class="d">ChangesSnapshot — 全 UI 读取的形状</span></span>
+      <span class="cell g">diff.go · lines.go · patch.go</span>
+      <span class="cell g">log.go · blame.go · cherry.go</span>
+      <span class="cell g">actions.go <span class="d">全部变更操作</span></span>
+      <span class="cell g">commit_selected.go <span class="d">临时索引 + 真实 git commit</span></span>
+      <span class="cell g">rewrite.go <span class="d">cherry-pick 计划重放</span></span>
+      <span class="cell g">conflictmerge.go <span class="d">MergeText diff3</span></span>
+      <span class="cell g">repo_extra.go · remotes.go · lifecycle.go</span>
+      <span class="cell g">localhistory.go · console.go · trace.go</span>
+      <span class="cell g">images.go · files.go · update.go · commit_extra.go</span>
+    </div>
+    <div class="row" style="margin-top:6px">
+      <span class="cell">gitEnv() <span class="d">LC_ALL=C · GIT_PAGER=cat · GIT_EDITOR=true · GIT_TERMINAL_PROMPT=0 · GIT_OPTIONAL_LOCKS=0</span></span>
+      <span class="cell">proc.HideConsole <span class="d">Windows CREATE_NO_WINDOW</span></span>
+      <span class="cell">字节上限 <span class="d">8 MiB 文本 · 2000 commits · 200 文件</span></span>
+    </div>
+  </div>
+</div>
+
+<div class="arrow"><span class="bar">▼</span>exec.CommandContext(<span>git -C &lt;worktree&gt; --no-pager …</span>) — 用户的 git、hooks、签名、过滤器、凭据助手全部照常工作</div>
+
+<div class="layer">
+  <div class="tag">External</div>
+  <div class="box">
+    <h2>外部进程与磁盘</h2>
+    <div class="row">
+      <span class="cell r"><b>git</b> <span class="d">PATH 上真实的 git 可执行文件</span></span>
+      <span class="cell r"><b>language servers</b> <span class="d">gopls · jdtls · rust-analyzer · typescript-language-server …</span></span>
+      <span class="cell r">internal/lang <span class="d">声明式 pack · 扩展名→语法 · 探测/托管安装（SHA-256）</span></span>
+      <span class="cell r">internal/lsp <span class="d">Content-Length 帧</span></span>
+      <span class="cell r">~/.config/GitJet <span class="d">settings.json · repos/&lt;sha1&gt;.json</span></span>
+      <span class="cell r">gitdir <span class="d">gitjet-rewrite-plan.json · 货架 · 本地历史快照</span></span>
+    </div>
+  </div>
+</div>
+
+<div class="bottom">
+  <div class="box">
+    <h2>关键不变量</h2>
+    <div class="kev">
+      <code>单向控制</code><span>React 从不拼 git 命令；Go 是唯一执行者</span>
+      <code>写入</code><span>全部经 Repo.write；已持锁不得再 writeRun（Mutex 不可重入）</span>
+      <code>刷新</code><span>永不乐观：await Git.x() → await reload(false) → 轮询重播</span>
+      <code>路径</code><span>cleanPath/cleanPaths 拒绝绝对路径与 ..；paths 走 literalPath 转义 glob</span>
+      <code>冲突</code><span>MergePreview 与 ResolveInMemory 共用一次 repo 调用；保存写入被交付的字节</span>
+      <code>重写</code><span>计划记录分支与停住的步骤；stale 计划只清除、不移动 HEAD</span>
+    </div>
+  </div>
+  <div class="box">
+    <h2>构建与门禁</h2>
+    <div class="kev">
+      <code>bun</code><span>唯一包管理器 / 测试运行器；bun run dev · generate · build</span>
+      <code>门禁</code><span>go test ./... &amp;&amp; go vet ./... → typecheck → test:web → build:web</span>
+      <code>cross</code><span>windows/amd64 与 darwin/arm64 必须交叉编译通过（无 cgo）</span>
+      <code>样式</code><span>单个 style.css，末尾层生效；token 三处主题块</span>
+      <code>测试</code><span>Go 白盒 3+ 文件，需要真实 git；Web 只测纯模块</span>
+    </div>
+  </div>
+</div>
+</body>
+</html>
