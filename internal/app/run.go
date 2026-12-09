@@ -19,12 +19,25 @@ var Command = mygo.NewEvent[string]("app:command")
 // saveGate decides whether a close or a quit may proceed: the page reports
 // its unsaved count, and a close with edits is deferred until the page has
 // written them. The page then calls CloseWindow or QuitApp, which open the
-// gate for the retried close.
+// gate for the retried close. The allowance belongs to that one attempt: a
+// canceled quit clears it, and so does the next window, because the process
+// outlives its window on macOS.
 var saveGate struct {
 	mu         sync.Mutex
 	unsaved    int
 	allowClose bool
 	allowQuit  bool
+}
+
+// cancelSaveGate closes the gate again after a quit that did not happen, as
+// OnQuitCanceled reports: the page's allowance to close was for the quit it
+// had just saved for, and the app goes on running with edits of its own to
+// ask about.
+func cancelSaveGate() {
+	saveGate.mu.Lock()
+	saveGate.allowQuit = false
+	saveGate.allowClose = false
+	saveGate.mu.Unlock()
 }
 
 // Run starts GitJet with its services and window.
@@ -87,6 +100,10 @@ func Run() error {
 		e.PreventDefault()
 		Command.Broadcast("save-and-quit")
 	})
+	// A quit the page did not bring about ends as a canceled one, whether the
+	// gate or something else stopped it. Without this the allowance QuitApp
+	// gave would outlive the attempt, and a later quit would skip the save.
+	app.OnQuitCanceled(cancelSaveGate)
 	app.WhenReady(func() {
 		applyMenu(c.languageSetting())
 		openWindow()
@@ -154,6 +171,14 @@ func openWindow() {
 	if secondary {
 		stateKey = "main-2"
 	}
+	// A fresh window has not been saved for yet, whatever the page had
+	// allowed the one before it to do. A quit in progress keeps its own
+	// allowance: it closes every window.
+	saveGate.mu.Lock()
+	if !saveGate.allowQuit {
+		saveGate.allowClose = false
+	}
+	saveGate.mu.Unlock()
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:                mygo.App.Name(),
 		Width:                1440,
